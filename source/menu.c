@@ -38,7 +38,7 @@
 #include "sound.h"
 #include "settings.h"
 #include "dolload.h"
-#include "dvd.h"
+#include "discio.h"
 #include "gcm_fst.h"
 #include "tracks.h"
 #include "banner.h"
@@ -64,6 +64,7 @@ enum {
 	ST_PLAYER,
 	ST_SETTINGS,
 	ST_CREDITS,
+	ST_BROWSE,
 };
 
 static int state;
@@ -532,10 +533,11 @@ static void *disc_load_main(void *arg) {
 	dvddiskid id;
 	char raw_name[64], header_name[128];
 
-	snprintf(disc_load_step, sizeof(disc_load_step), "Starting the disc...");
-	dvd_reset();
-	snprintf(disc_load_step, sizeof(disc_load_step), "Reading the disc...");
-	if (dvd_read_id(&id) != 0) {
+	bool image = disc_image() != NULL;
+	snprintf(disc_load_step, sizeof(disc_load_step), image ? "Opening the disc image..." : "Starting the disc...");
+	disc_reset();
+	snprintf(disc_load_step, sizeof(disc_load_step), image ? "Opening the disc image..." : "Reading the disc...");
+	if (disc_read_id(&id) != 0) {
 		disc_load_result = -1;
 		return NULL;
 	}
@@ -601,7 +603,7 @@ static void no_music_answer(int choice) {
 	if (choice == 0)
 		scan_start(false);
 	else
-		dvd_motor_off();   /* nothing to play: let the disc stop, as leaving the disc list does */
+		disc_motor_off();   /* nothing to play: let the disc stop, as leaving the disc list does */
 }
 
 static void disc_loading_frame(void) {
@@ -642,7 +644,7 @@ static void disc_loading_frame(void) {
 			go(ST_DISC_LIST);
 			ui_toast("Didn't find any more music");
 		} else {
-			dvd_motor_off();
+			disc_motor_off();
 			go(ST_MAIN);
 			show_error("Didn't find anything on this disc that plays as music.");
 		}
@@ -664,15 +666,19 @@ static void disc_loading_frame(void) {
 		}
 		break;
 	case -1:
-		dvd_motor_off();
+		disc_motor_off();
 		go(ST_MAIN);
-		if (!dvd_available())
+		if (disc_image())
+			show_error("Couldn't read the disc image.");
+		else if (!disc_available())
 			show_error("The disc drive isn't responding. Try restarting the console.");
+		else if (disc_gcloader())
+			show_error("The GCLoader doesn't have an ISO mounted that can be read. To play a disc image from its SD card, press Y on \"Play from disc\".");
 		else
 			show_error("Couldn't read the disc. Is an original GameCube disc in the drive?");
 		break;
 	case -2:
-		dvd_motor_off();
+		disc_motor_off();
 		go(ST_MAIN);
 		show_error("Couldn't read the disc's file system.");
 		break;
@@ -1066,7 +1072,7 @@ static void disc_list_frame(void) {
 			info_save(&disc_tracks.info);
 			settings_save();
 			sound_play(SFX_BACK);
-			dvd_motor_off();
+			disc_motor_off();
 			go(ST_MAIN);
 		}
 	}
@@ -1893,59 +1899,275 @@ static void credits_frame(void) {
 
 /* ------------------------------------------------------------------ exit */
 
-#ifdef HW_DOL
-static bool loader_stub(void) {
-	return *(volatile u32 *)0x80001804 == 0x53545542 && *(volatile u32 *)0x80001808 == 0x48415858;   /* "STUBHAXX" */
-}
-#endif
-
 /* dolload.c: just before it jumps to the new program */
 void dol_before_jump(void) {
-	dvd_flippy_restore();
+	disc_flippy_restore();
 	sound_shutdown();
 	audio_deinit();
 	video_shutdown();
 }
 
+enum { EXIT_LAUNCH, EXIT_LOADER, EXIT_RESTART, EXIT_CANCEL };
+static int exit_rows[4];
+
 static void exit_chosen(int choice) {
-	if (choice != 0)
+	if (choice < 0 || choice >= 4 || exit_rows[choice] == EXIT_CANCEL)
 		return;
 	stop_music();
 	settings_save();
-#ifdef HW_RVL
-	dol_before_jump();
-	exit(0);
-#else
-	const char *name = launcher_current();
-	if (name[0]) {
+#ifdef HW_DOL
+	if (exit_rows[choice] == EXIT_LAUNCH) {
 		char path[80], err[200];
-		snprintf(path, sizeof(path), "/%s", name);
+		snprintf(path, sizeof(path), "/%s", launcher_current());
 		dol_launch(path, err, sizeof(err));
 		show_error(err);   /* (only gets here if it couldn't start it) */
 		return;
 	}
 	dol_before_jump();
-	if (loader_stub()) {
-		void (*reload)(void) = (void (*)(void))0x80001800;
-		reload();
-	}
-	SYS_ResetSystem(SYS_HOTRESET, 0, 0);
+	if (exit_rows[choice] == EXIT_RESTART)
+		SYS_ResetSystem(SYS_HOTRESET, 0, 0);
+#else
+	dol_before_jump();
 #endif
+	exit(0);   /* back to whatever started us */
 }
 
 static void exit_open(void) {
-	char row[96];
+	int n = 0;
 #ifdef HW_RVL
-	snprintf(row, sizeof(row), "%s", "Exit to loader");
+	exit_rows[n++] = EXIT_LOADER;
+	exit_rows[n++] = EXIT_CANCEL;
+	popup_open(exit_chosen, "Exit CubeMusic?", NULL, 2, "Exit to loader", "Cancel");
 #else
 	list_launchers();
 	const char *name = launcher_current();
-	if (name[0])
+	popup_open(exit_chosen, "Exit CubeMusic?", NULL, 0);
+	if (name[0]) {
+		char row[96];
 		snprintf(row, sizeof(row), "Start %s", name);
-	else
-		snprintf(row, sizeof(row), "%s", loader_stub() ? "Go back to the loader" : "Restart the GameCube");
+		popup_add(row);
+		exit_rows[n++] = EXIT_LAUNCH;
+	}
+	popup_add("Exit to loader");
+	exit_rows[n++] = EXIT_LOADER;
+	popup_add("Restart the GameCube");
+	exit_rows[n++] = EXIT_RESTART;
+	popup_add("Cancel");
+	exit_rows[n++] = EXIT_CANCEL;
 #endif
-	popup_open(exit_chosen, "Exit CubeMusic?", NULL, 2, row, "Cancel");
+}
+
+typedef struct { const char *mount, *label; } StorageDev;
+static const StorageDev storage_devs[] = {
+#ifdef HW_RVL
+	{ "sd",    "SD card" },
+	{ "usb",   "USB drive" },
+	{ "carda", "SD card in Slot A" },
+	{ "cardb", "SD card in Slot B" },
+#else
+	{ "carda", "SD card in Slot A" },
+	{ "cardb", "SD card in Slot B" },
+	{ "sd",    "SD card in Serial Port 2" },
+	{ "dvd",   "GC Loader" },
+#endif
+};
+#define STORAGE_MAX (sizeof(storage_devs) / sizeof(storage_devs[0]))
+static int storage_found[STORAGE_MAX];   /* indexes into storage_devs of the mounted ones */
+static int storage_count;
+
+static void find_storage(void) {
+	storage_count = 0;
+	for (unsigned i = 0; i < STORAGE_MAX; i++) {
+		char root[16];
+		snprintf(root, sizeof(root), "%s:/", storage_devs[i].mount);
+		DIR *d = opendir(root);
+		if (d) {
+			closedir(d);
+			storage_found[storage_count++] = i;
+		}
+	}
+}
+
+typedef struct {
+	char *name;
+	bool dir;
+	u32 size;
+} BrowseEntry;
+
+static const StorageDev *browse_dev;
+static char browse_dir[1024];
+static BrowseEntry *browse_list;
+static int browse_count, browse_sel, browse_scroll;
+
+static void browse_free(void) {
+	for (int i = 0; i < browse_count; i++)
+		free(browse_list[i].name);
+	free(browse_list);
+	browse_list = NULL;
+	browse_count = 0;
+}
+
+static int browse_cmp(const void *pa, const void *pb) {
+	const BrowseEntry *a = pa, *b = pb;
+	if (a->dir != b->dir)
+		return a->dir ? -1 : 1;
+	return strcasecmp(a->name, b->name);
+}
+
+/* the folders and disc images in browse_dir; the cursor on select if it's there */
+static void browse_load(const char *select) {
+	browse_free();
+	browse_sel = browse_scroll = 0;
+	DIR *d = opendir(browse_dir);
+	if (!d)
+		return;
+	int cap = 0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		bool dir = e->d_type == DT_DIR;
+		if (e->d_name[0] == '.' || (!dir && !disc_is_image_name(e->d_name)))
+			continue;
+		if (browse_count == cap) {
+			int c = cap ? cap * 2 : 64;
+			BrowseEntry *n = realloc(browse_list, c * sizeof(BrowseEntry));
+			if (!n)
+				break;
+			browse_list = n;
+			cap = c;
+		}
+		BrowseEntry *b = &browse_list[browse_count];
+		b->name = strdup(e->d_name);
+		if (!b->name)
+			break;
+		b->dir = dir;
+		b->size = 0;
+		if (!dir) {
+			char path[1280];
+			struct stat st;
+			snprintf(path, sizeof(path), "%s%s", browse_dir, e->d_name);
+			if (stat(path, &st) == 0)
+				b->size = st.st_size;
+		}
+		browse_count++;
+	}
+	closedir(d);
+	qsort(browse_list, browse_count, sizeof(BrowseEntry), browse_cmp);
+	for (int i = 0; select && i < browse_count; i++)
+		if (!strcmp(browse_list[i].name, select)) {
+			browse_sel = i;
+			browse_scroll = i >= LIST_ROWS ? i - LIST_ROWS + 1 : 0;
+		}
+}
+
+static void browse_open(int dev) {
+	browse_dev = &storage_devs[dev];
+	snprintf(browse_dir, sizeof(browse_dir), "%s:/", browse_dev->mount);
+	browse_load(NULL);
+	sound_play(SFX_SELECT);
+	go(ST_BROWSE);
+}
+
+static void storage_chosen(int choice) {
+	if (choice >= 0 && choice < storage_count)
+		browse_open(storage_found[choice]);
+}
+
+/* Y on "Play from disc": which device (when there's more than one), then its files */
+static void mount_open(void) {
+	if (!storage_count) {
+		show_error("No SD card or other storage was found to open a disc image from.");
+		return;
+	}
+	if (storage_count == 1) {
+		browse_open(storage_found[0]);
+		return;
+	}
+	popup_open(storage_chosen, "Mount an ISO from", NULL, 0);
+	for (int i = 0; i < storage_count; i++)
+		popup_add(storage_devs[storage_found[i]].label);
+}
+
+static void browse_mount(const BrowseEntry *b) {
+	char path[1280];
+	snprintf(path, sizeof(path), "%s%s", browse_dir, b->name);
+	stop_music();   /* (a disc track mustn't carry on reading from the new image) */
+	switch (disc_mount_image(path)) {
+	case DISC_IMAGE_OK:
+		sound_play(SFX_SELECT);
+		browse_free();
+		disc_load_start();
+		break;
+	case DISC_IMAGE_WII:
+		show_error("Wii discs aren't supported.");
+		break;
+	case DISC_IMAGE_NOT_GC:
+		show_error("Not a valid GameCube disc image.");
+		break;
+	default:
+		show_error("Couldn't read that file.");
+		break;
+	}
+}
+
+static void browse_frame(void) {
+	char sub[160];
+	const char *at = strchr(browse_dir, ':');
+	snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s", browse_dev->label, at ? at + 1 : browse_dir);
+	ui_header("Mount an ISO", sub, NULL);
+	list_frame_panel(browse_count);
+	if (!browse_count)
+		font_mid(320, ROWS_Y + 60, 15, C_DIM, ALIGN_CENTER, 0, "No folders or disc images (.iso, .gcm, .ciso) here");
+	for (int row = 0; row < LIST_ROWS && browse_scroll + row < browse_count; row++) {
+		int i = browse_scroll + row;
+		const BrowseEntry *b = &browse_list[i];
+		float y = ROWS_Y + row * ROW_H, cy = y + ROW_H / 2;
+		bool s = i == browse_sel;
+		if (s)
+			ui_selection(LIST_X + 8, y + 1, LIST_W - 24, ROW_H - 2);
+		ui_icon(b->dir ? ICON_FOLDER : ICON_DISC, LIST_X + 30, cy, 16, s ? C_TEXT : C_ACCENT_HI);
+		float right = LIST_X + LIST_W - 30;
+		if (!b->dir) {
+			char size[24];
+			ui_fmt_size(size, sizeof(size), b->size);
+			font_mid(right, cy, 13, C_SUB, ALIGN_RIGHT, 0, size);
+			right -= 80;
+		}
+		font_mid(LIST_X + 50, cy, 15, s ? C_TEXT : C_SUB, ALIGN_LEFT, right - LIST_X - 58, b->name);
+	}
+	bool on_dir = browse_count && browse_list[browse_sel].dir;
+	Hint h[2] = { { "A", on_dir ? "Open" : "Play this disc" }, { "B", "Back" } };
+	ui_hints(browse_count ? h : h + 1, browse_count ? 2 : 1);
+
+	if (popup.open)
+		return;
+	move_in_list(&browse_sel, &browse_scroll, browse_count, LIST_ROWS);
+	if ((down & PAD_BUTTON_A) && browse_count) {
+		const BrowseEntry *b = &browse_list[browse_sel];
+		if (b->dir) {
+			size_t l = strlen(browse_dir);
+			snprintf(browse_dir + l, sizeof(browse_dir) - l, "%s/", b->name);
+			sound_play(SFX_SELECT);
+			browse_load(NULL);
+		} else {
+			browse_mount(b);
+		}
+	} else if (down & PAD_BUTTON_B) {
+		sound_play(SFX_BACK);
+		const char *colon = strchr(browse_dir, ':');
+		size_t l = strlen(browse_dir);
+		if (!colon || colon + 2 >= browse_dir + l) {   /* at the device's root */
+			browse_free();
+			go(ST_MAIN);
+			return;
+		}
+		/* up a folder, with the cursor on the one just left */
+		browse_dir[l - 1] = 0;
+		char *slash = strrchr(browse_dir, '/');
+		char left[256];
+		snprintf(left, sizeof(left), "%s", slash + 1);
+		slash[1] = 0;
+		browse_load(left);
+	}
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1953,7 +2175,7 @@ static void exit_open(void) {
 enum { MAIN_DISC, MAIN_SAVED, MAIN_SETTINGS, MAIN_CREDITS, MAIN_EXIT, MAIN_COUNT };
 static const char *const main_items[MAIN_COUNT] = { "Play from disc", "Saved tracks", "Settings", "Credits", "Exit" };
 static const char *const main_notes[MAIN_COUNT] = {
-	"Play the music on the GameCube disc in the drive, and back it up to the SD card.",
+	"Play the music on the GameCube disc in the drive, and back it up to the SD card. Y mounts a disc image (ISO) instead.",
 	"Play music you've backed up to the SD card. No disc needed.",
 	"Display, sound and playback, and how much you've listened to.",
 	"Who made this, and what it's made with.",
@@ -1981,18 +2203,25 @@ static void main_frame(void) {
 		font_mid(x + 56, y + bh / 2, 17, s ? C_TEXT : C_SUB, ALIGN_LEFT, 0, main_items[i]);
 	}
 	font_wrap(320, CONTENT_B + 24, 13, 17, C_SUB, ALIGN_CENTER, 440, 2, main_notes[main_sel]);
-	static const Hint h[] = { { "A", "Select" } };
-	ui_hints(h, 1);
+	bool can_mount = main_sel == MAIN_DISC && storage_count;
+	static const Hint h[] = { { "A", "Select" }, { "Y", "Mount an ISO" } };
+	ui_hints(h, can_mount ? 2 : 1);
 
 	if (popup.open)
 		return;
 	int top = 0;
 	dirs &= PAD_BUTTON_UP | PAD_BUTTON_DOWN;
 	move_in_list(&main_sel, &top, MAIN_COUNT, MAIN_COUNT);
+	if ((down & PAD_BUTTON_Y) && main_sel == MAIN_DISC) {
+		mount_open();
+		return;
+	}
 	if (down & PAD_BUTTON_A) {
 		switch (main_sel) {
 		case MAIN_DISC:
-			if (!dvd_available()) {   /* no drive access / an unresponsive drive (see dvd.c) */
+			stop_music();
+			disc_unmount_image();   /* (the drive again, after an image) */
+			if (!disc_available()) {   /* no drive access / an unresponsive drive (see dvd.c) */
 				sound_play(SFX_ERROR);
 #ifdef HW_RVL
 				show_error("To read discs, start CubeMusic from the Homebrew Channel.");
@@ -2016,6 +2245,7 @@ static void main_frame(void) {
 
 void menu_init(bool sd) {
 	sd_present = sd;
+	find_storage();
 	intro_init();
 	go(ST_MAIN);
 	if (settings.intro)
@@ -2052,6 +2282,7 @@ void menu_frame(void) {
 	case ST_PLAYER: player_frame(); break;
 	case ST_SETTINGS: settings_frame(); break;
 	case ST_CREDITS: credits_frame(); break;
+	case ST_BROWSE: browse_frame(); break;
 	}
 	gfx_fade = old;
 	if (state != ST_PLAYER && state != ST_MAIN)

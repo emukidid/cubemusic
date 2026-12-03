@@ -13,7 +13,7 @@
 #include <gccore.h>
 #include "backup.h"
 #include "banner.h"
-#include "dvd.h"
+#include "discio.h"
 #include "trackinfo.h"
 
 #define COPY_CHUNK (256 * 1024)
@@ -90,7 +90,7 @@ static bool copy_file(const DiscFile *f, u8 *buf) {
 	bool ok = true;
 	for (u32 done = 0; done < f->size && ok; ) {
 		u32 n = f->size - done > COPY_CHUNK ? COPY_CHUNK : f->size - done;
-		if (dvd_read(buf, f->offset + done, n) < 0) {
+		if (disc_read(buf, f->offset + done, n) < 0) {
 			snprintf(backup_status.error, sizeof(backup_status.error), "Disc read error in %s", f->path);
 			ok = false;
 		} else if (fwrite(buf, 1, n, fp) != n) {

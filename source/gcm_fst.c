@@ -12,7 +12,7 @@
 #include <malloc.h>
 #include <gccore.h>
 #include "gcm_fst.h"
-#include "dvd.h"
+#include "discio.h"
 
 #define FST_ENTRY_SIZE 12
 #define FST_MAX_DEPTH  32
@@ -108,7 +108,7 @@ static bool afs_name_ok(const char *n) {
  * returns false only when out of memory. */
 static bool afs_expand(const DiscFile *afs, DiscFile **list, int *count, int *cap) {
 	u8 head[8];
-	if (afs->size < 16 || dvd_read(head, afs->offset, 8) < 0 || memcmp(head, "AFS", 4))
+	if (afs->size < 16 || disc_read(head, afs->offset, 8) < 0 || memcmp(head, "AFS", 4))
 		return true;
 	u32 n = le32(head + 4);
 	u32 tlen = 8 + n * 8 + 8;
@@ -117,7 +117,7 @@ static bool afs_expand(const DiscFile *afs, DiscFile **list, int *count, int *ca
 	u8 *tab = malloc(tlen);
 	if (!tab)
 		return false;
-	if (dvd_read(tab, afs->offset, tlen) < 0) {
+	if (disc_read(tab, afs->offset, tlen) < 0) {
 		free(tab);
 		return true;
 	}
@@ -128,12 +128,12 @@ static bool afs_expand(const DiscFile *afs, DiscFile **list, int *count, int *ca
 	u32 first = le32(tab + 8);
 	u8 tmp[8];
 	if (!noff && first >= tlen + 8 && first <= afs->size &&
-	    dvd_read(tmp, afs->offset + first - 8, 8) >= 0)
+	    disc_read(tmp, afs->offset + first - 8, 8) >= 0)
 		noff = le32(tmp);
 	u8 *nt = NULL;
 	if (noff && noff < afs->size && n * AFS_NAME_ENTRY <= afs->size - noff) {
 		nt = malloc(n * AFS_NAME_ENTRY);
-		if (nt && dvd_read(nt, afs->offset + noff, n * AFS_NAME_ENTRY) < 0) {
+		if (nt && disc_read(nt, afs->offset + noff, n * AFS_NAME_ENTRY) < 0) {
 			free(nt);
 			nt = NULL;
 		}
@@ -215,7 +215,7 @@ static u8 *read_table(u32 offset, u32 size) {
 	u8 *fst = malloc(size + 1);
 	if (!fst)
 		return NULL;
-	if (dvd_read(fst, offset, size) < 0) {
+	if (disc_read(fst, offset, size) < 0) {
 		printf("fst: table read failed (%u bytes at %08X)\r\n", size, offset);
 		free(fst);
 		return NULL;
@@ -333,7 +333,7 @@ static int fst_add(const u8 *fst, u32 size, const char *prefix, u32 from, u32 ba
 
 static bool tgc_expand(const DiscFile *tgc, DiscFile **list, int *count, int *cap) {
 	u8 h[TGC_HEADER_SIZE];
-	if (tgc->size < TGC_HEADER_SIZE || dvd_read(h, tgc->offset, sizeof(h)) < 0 || be32(h) != TGC_MAGIC)
+	if (tgc->size < TGC_HEADER_SIZE || disc_read(h, tgc->offset, sizeof(h)) < 0 || be32(h) != TGC_MAGIC)
 		return true;
 	u32 fst_start = be32(h + 0x10), fst_len = be32(h + 0x14);
 	u32 user_start = be32(h + 0x24), gcm_user_start = be32(h + 0x34);
@@ -368,7 +368,7 @@ int fst_load(char *game_name) {
 	static DiskHeader header;
 	fst_free();
 
-	if (dvd_read(&header, 0, sizeof(DiskHeader)) < 0) {
+	if (disc_read(&header, 0, sizeof(DiskHeader)) < 0) {
 		printf("fst: header read failed\r\n");
 		return -1;
 	}

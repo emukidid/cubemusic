@@ -8,7 +8,7 @@
 #include <string.h>
 #include "banner.h"
 #include "gcm_fst.h"
-#include "dvd.h"
+#include "discio.h"
 #include "text.h"
 
 #define BNR_IMG_OFS     0x20
@@ -41,7 +41,7 @@ bool banner_load_disc(Banner *b) {
 	if (!f || f->size < BNR_MIN_SIZE || f->size > 64 * 1024)
 		return false;
 	u8 *buf = malloc(f->size);
-	bool ok = buf && dvd_read(buf, f->offset, f->size) >= 0 && banner_parse(b, buf, f->size);
+	bool ok = buf && disc_read(buf, f->offset, f->size) >= 0 && banner_parse(b, buf, f->size);
 	free(buf);
 	return ok;
 }

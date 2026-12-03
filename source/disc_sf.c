@@ -7,7 +7,7 @@
 #include <string.h>
 #include "disc_sf.h"
 #include "gcm_fst.h"
-#include "dvd.h"
+#include "discio.h"
 
 typedef struct {
 	const DiscFile *file;
@@ -21,7 +21,7 @@ static int dsf_read(void *user_data, uint8_t *dst, int64_t offset, int length) {
 		return 0;
 	if (offset + length > d->file->size)
 		length = d->file->size - offset;
-	if (dvd_read(dst, d->file->offset + (u32)offset, length) < 0)
+	if (disc_read(dst, d->file->offset + (u32)offset, length) < 0)
 		return 0;
 	return length;
 }

@@ -1,5 +1,8 @@
 /* dvd.h -- low level disc drive access (original GameCube discs only)
  *
+ * Used by discio.c only: everything else goes through discio.h, which
+ * reads from this or from a mounted disc image.
+ *
  * Copyright (C) 2016 emu_kidid
  *
  * This software may be modified and distributed under the terms
@@ -10,12 +13,16 @@
 
 #include <gccore.h>
 
-/* Must be called once before anything else here (sets up the lock). */
+/* Must be called once before anything else here (sets up the lock), and
+ * after fatInitDefault() (its probe finds a GC Loader). */
 void dvd_init(void);
+
+bool dvd_gcloader(void);
 
 bool dvd_available(void);
 
-/* Hard-resets the drive so it re-reads (and authenticates) the inserted disc. */
+/* Hard-resets the drive so it re-reads (and authenticates) the inserted disc.
+ * Does nothing on a GC Loader. */
 void dvd_reset(void);
 
 /* Reads the 32-byte disc ID. Returns 0 on success. */
@@ -25,10 +32,8 @@ int dvd_read_id(dvddiskid *id);
  * Thread safe: callers queue on a lock and sleep while the drive works.
  * Returns len on success, -1 on a drive error. */
 s32 dvd_read(void *dst, u32 offset, u32 len);
-/* bytes read from the disc so far (wraps; for the read-rate display) */
-extern volatile u32 dvd_bytes_read;
 
-/* Stops the disc spinning. */
+/* Stops the disc spinning (not on a GC Loader). */
 void dvd_motor_off(void);
 
 /* dvd_reset() puts a FlippyDrive into pass-through to the real drive; this

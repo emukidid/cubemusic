@@ -18,7 +18,7 @@
 #include "settings.h"
 #include "audio.h"
 #include "sound.h"
-#include "dvd.h"
+#include "discio.h"
 #include "backup.h"
 #include "ui.h"
 #include "menu.h"
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
 
 	video_init(no_progressive);
 	font_init();
-	dvd_init();
+	disc_init();
 	audio_init();
 	settings_apply_audio();
 	sound_init();

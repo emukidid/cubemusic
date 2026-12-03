@@ -5,6 +5,14 @@
  * sees our transfers; completion is polled, sleeping between polls so other
  * threads (audio decode, UI) keep running while a read is in flight.
  *
+ * A GC Loader is the exception. Its SD card is mounted through libogc's DVD
+ * driver ("dvd:"), which needs those interrupts, so with one fitted every
+ * read goes through libogc's queue instead (and waits its turn behind SD
+ * reads and writes), and the drive is never reset or stopped: that would
+ * take the GC Loader, and its SD card, away.
+ *
+ * Only discio.c uses this; everything else reads through disc_read().
+ *
  * Copyright (C) 2016 emu_kidid
  *
  * This software may be modified and distributed under the terms
@@ -45,6 +53,9 @@ static volatile u32 *const di = (volatile u32 *)0xCC006000;
 #endif
 static mutex_t dvd_lock = LWP_MUTEX_NULL;
 static bool dvd_dead;
+static bool gcloader;
+
+#define GCLOADER_DATE 0x20196c64
 
 #ifdef HW_RVL
 #define AHBPROT_OFF (*(volatile u32 *)0xCD800064 == 0xFFFFFFFF)
@@ -61,6 +72,19 @@ bool dvd_available(void) {
 void dvd_init(void) {
 	if (dvd_lock == LWP_MUTEX_NULL)
 		LWP_MutexInit(&dvd_lock, false);
+#ifdef HW_DOL
+	/* libfat's start-up already asked the drive what it is (its GC Loader
+	 * interface runs an Inquiry), so that answer is used rather than asking
+	 * again: a drive that's never been reset can hang on an Inquiry. */
+	dvddrvinfo *info = DVD_GetDriveInfo();
+	gcloader = info && info->rel_date == GCLOADER_DATE;
+	if (gcloader)
+		printf("dvd: GC Loader found\r\n");
+#endif
+}
+
+bool dvd_gcloader(void) {
+	return gcloader;
 }
 
 /* Starts the command already in the registers and waits for it. */
@@ -153,6 +177,8 @@ void dvd_flippy_restore(void) {
 }
 
 void dvd_reset(void) {
+	if (gcloader)
+		return;
 	LWP_MutexLock(dvd_lock);
 	/* A drive that's never been reset (seen after some cold-boot methods) can
 	 * hang on the Inquiry. If it does, hard-reset it and try once more,
@@ -189,10 +215,26 @@ void dvd_reset(void) {
 }
 #endif
 
+/* a read through libogc's queue (GC Loader), into bounce */
+static int gcl_read(u32 offset, u32 len) {
+	dvdcmdblk blk;
+	DCInvalidateRange(bounce, len);
+	s32 r = DVD_ReadAbs(&blk, bounce, len, offset);
+	DCInvalidateRange(bounce, len);
+	return r < 0 ? -1 : 0;
+}
+
 int dvd_read_id(dvddiskid *id) {
 	static u8 idbuf[32] __attribute__((aligned(32)));
 	if (dvd_dead)
 		return -1;
+	if (gcloader) {
+		LWP_MutexLock(dvd_lock);
+		int ret = gcl_read(0, 32);
+		memcpy(id, bounce, sizeof(dvddiskid));
+		LWP_MutexUnlock(dvd_lock);
+		return ret;
+	}
 	LWP_MutexLock(dvd_lock);
 	DCInvalidateRange(idbuf, sizeof(idbuf));
 	di[DI_SR] = DI_SR_CLEAR_ALL_MASKS_OFF;
@@ -224,8 +266,6 @@ static int di_read_raw(u32 offset, u32 len) {
 	return ret;
 }
 
-volatile u32 dvd_bytes_read;
-
 s32 dvd_read(void *dst, u32 offset, u32 len) {
 	u8 *out = dst;
 	u32 left = len;
@@ -242,8 +282,7 @@ s32 dvd_read(void *dst, u32 offset, u32 len) {
 		u32 rlen = (want + 31) & ~31;
 		if (rlen > BOUNCE_SIZE) rlen = BOUNCE_SIZE;
 
-		err = di_read_raw(start, rlen);
-		dvd_bytes_read += rlen;
+		err = gcloader ? gcl_read(start, rlen) : di_read_raw(start, rlen);
 		u32 got = rlen - skip;
 		if (got > left) got = left;
 		memcpy(out, bounce + skip, got);
@@ -257,7 +296,7 @@ s32 dvd_read(void *dst, u32 offset, u32 len) {
 
 /* (called from the UI thread, so it never waits long on a busy drive) */
 void dvd_motor_off(void) {
-	if (dvd_dead)
+	if (dvd_dead || gcloader)
 		return;
 	LWP_MutexLock(dvd_lock);
 	di[DI_SR] = DI_SR_CLEAR_ALL_MASKS_OFF;

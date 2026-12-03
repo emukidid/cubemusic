@@ -15,7 +15,7 @@
 #include "sky.h"
 #include "disc.h"
 #include "audio.h"
-#include "dvd.h"
+#include "discio.h"
 #include "backup.h"
 #include "settings.h"
 
@@ -128,7 +128,7 @@ void ui_update(void) {
 
 	/* the disc's read rate, over half a second */
 	if (frame_time - dvd_sample_at >= 0.5f) {
-		u32 b = dvd_bytes_read;
+		u32 b = disc_bytes_read;
 		float span = frame_time - dvd_sample_at;
 		float r = (b - dvd_last_bytes) / span;
 		if (b != dvd_last_bytes)
@@ -416,7 +416,7 @@ void ui_status(void) {
 		snprintf(buf, sizeof(buf), "Idle");
 	Color led = col_mix(rgba(120, 120, 150, 255), rgba(235, 196, 120, 255), dvd_k * 0.7f);
 	right -= chip(right, rgba(255, 180, 80, 255), dvd_k * (0.22f + 0.06f * sinf(frame_time * 5)), ICON_DISC, led,
-	              "DVD", buf, dvd_w) + 8;
+	              disc_image() ? "ISO" : "DVD", buf, dvd_w) + 8;
 
 	/* the SD card: free space, lit while it's being written or read */
 	bool busy = frame_time - sd_write_at < 0.6f;
