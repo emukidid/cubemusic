@@ -36,6 +36,14 @@ extern BackupStatus backup_status;
  * loaded until backup_status.running goes false. */
 bool backup_start(TrackList *list);
 
+bool storage_present(void);
+
+#ifdef HW_RVL
+#define STORAGE_NEEDED "an SD card or USB drive"
+#else
+#define STORAGE_NEEDED "an SD card (in an SD Gecko, SD2SP2 or GC Loader)"
+#endif
+
 /* Where a disc file is (or would be) backed up. */
 void backup_path(char *out, size_t size, const char *game_id, const char *disc_path);
 

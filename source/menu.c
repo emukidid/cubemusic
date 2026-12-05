@@ -736,7 +736,7 @@ static void names_saved(bool ok) {
 	if (ok) {
 		ui_toast("Saved to the SD card");
 	} else {
-		show_error(sd_present ? "Couldn't save the names file." : "Names are kept on the SD card, and there isn't one.");
+		show_error(sd_present ? "Couldn't save the names file." : "Saving names needs " STORAGE_NEEDED ".");
 	}
 }
 
@@ -833,7 +833,7 @@ static void fill_export_info(ExportTrack *e, InfoCache *info, const char *key) {
 static void show_exported(bool ok, const char *file) {
 	if (!ok) {
 		show_error(sd_present ? "Couldn't write the names file to the SD card."
-		                      : "Exporting a names file needs an SD card (in an SD Gecko or SD2SP2).");
+		                      : "Exporting a names file needs " STORAGE_NEEDED ", and there isn't one.");
 		return;
 	}
 	char msg[160];
@@ -978,7 +978,7 @@ static void open_disc_options(void) {
 
 static void start_backup(void) {
 	if (!sd_present) {
-		show_error("Backing up needs an SD card (in an SD Gecko or SD2SP2).");
+		show_error("Backing up needs " STORAGE_NEEDED ", and there isn't one.");
 		return;
 	}
 	if (backup_start(&disc_tracks))
@@ -1199,7 +1199,7 @@ static bool load_saved_games(const char *keep_id) {
 
 static void saved_open(void) {
 	if (!sd_present) {
-		show_error("Saved tracks are on the SD card, and there isn't one.");
+		show_error("Saved tracks are kept on " STORAGE_NEEDED ", and there isn't one.");
 		return;
 	}
 	if (!load_saved_games(NULL)) {
@@ -1860,7 +1860,9 @@ static void settings_frame(void) {
 	if (lr & PAD_BUTTON_LEFT) { setting_change(settings_sel, -1); sound_play(SFX_HOVER); }
 	if (down & PAD_BUTTON_A) { setting_change(settings_sel, 1); sound_play(SFX_SELECT); }
 	if (down & PAD_BUTTON_B) {
-		if (sd_present && !settings_save())
+		if (!sd_present)
+			ui_toast("Settings not saved: no SD card or other storage");
+		else if (!settings_save())
 			ui_toast("Couldn't save the settings");
 		sound_play(SFX_BACK);
 		go(ST_MAIN);
@@ -2075,7 +2077,7 @@ static void storage_chosen(int choice) {
 /* Y on "Play from disc": which device (when there's more than one), then its files */
 static void mount_open(void) {
 	if (!storage_count) {
-		show_error("No SD card or other storage was found to open a disc image from.");
+		show_error("Mounting an ISO needs " STORAGE_NEEDED ", and there isn't one.");
 		return;
 	}
 	if (storage_count == 1) {
@@ -2203,9 +2205,8 @@ static void main_frame(void) {
 		font_mid(x + 56, y + bh / 2, 17, s ? C_TEXT : C_SUB, ALIGN_LEFT, 0, main_items[i]);
 	}
 	font_wrap(320, CONTENT_B + 24, 13, 17, C_SUB, ALIGN_CENTER, 440, 2, main_notes[main_sel]);
-	bool can_mount = main_sel == MAIN_DISC && storage_count;
 	static const Hint h[] = { { "A", "Select" }, { "Y", "Mount an ISO" } };
-	ui_hints(h, can_mount ? 2 : 1);
+	ui_hints(h, main_sel == MAIN_DISC ? 2 : 1);
 
 	if (popup.open)
 		return;

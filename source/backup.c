@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <malloc.h>
 #include <sys/stat.h>
+#include <sys/iosupport.h>
 #include <gccore.h>
 #include "backup.h"
 #include "banner.h"
@@ -31,7 +32,13 @@ void backup_path(char *out, size_t size, const char *game_id, const char *disc_p
 	snprintf(out, size, BACKUP_DIR "/%s/%s", game_id, disc_path);
 }
 
+bool storage_present(void) {
+	return GetDeviceOpTab("/") != NULL
+}
+
 bool mkdir_parents(const char *path) {
+	if (!storage_present())
+		return false;
 	char tmp[1024];
 	snprintf(tmp, sizeof(tmp), "%s", path);
 	for (char *p = tmp + 1; *p; p++) {
