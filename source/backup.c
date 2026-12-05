@@ -33,7 +33,7 @@ void backup_path(char *out, size_t size, const char *game_id, const char *disc_p
 }
 
 bool storage_present(void) {
-	return GetDeviceOpTab("/") != NULL
+	return GetDeviceOpTab("/") != NULL;
 }
 
 bool mkdir_parents(const char *path) {
