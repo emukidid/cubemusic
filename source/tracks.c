@@ -353,7 +353,7 @@ void tracks_refresh_sd(TrackList *list) {
 		char path[1024];
 		struct stat st;
 		backup_path(path, sizeof(path), list->game_id, t->file->path);
-		t->on_sd = stat(path, &st) == 0 && st.st_size == t->file->size;
+		t->on_sd = stat(path, &st) == 0 && fst_size_matches(t->file, st.st_size);
 		/* a stream of a bank is listed on SD once it's been backed up itself
 		 * (the names file says so: see backup_start) */
 		if (t->on_sd && t->subsong) {

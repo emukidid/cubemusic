@@ -50,6 +50,7 @@ static libstreamfile_t *disc_sf_open_raw(const char *path) {
 	const DiscFile *f = fst_find(path);
 	if (!f)
 		return NULL;
+	fst_resolve(f);
 	libstreamfile_t *sf = calloc(1, sizeof(libstreamfile_t));
 	DiscSF *d = calloc(1, sizeof(DiscSF));
 	if (!sf || !d) {

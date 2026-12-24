@@ -78,6 +78,9 @@ static void add_job(const DiscFile *f) {
 static bool copy_file(const DiscFile *f, u8 *buf) {
 	char out[1024];
 	backup_path(out, sizeof(out), job_list->game_id, f->path);
+	u32 rough = f->size;
+	fst_resolve(f);
+	backup_status.bytes_total -= rough - f->size;
 
 	struct stat st;
 	if (stat(out, &st) == 0 && st.st_size == f->size) {

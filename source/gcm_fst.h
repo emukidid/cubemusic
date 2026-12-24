@@ -61,6 +61,7 @@ typedef struct {
 	const char *path;
 	u32 offset;
 	u32 size;
+	bool riff_pad;   /* size is padded: the real size is in the file's RIFF header (see fst_resolve) */
 } DiscFile;
 
 /* Reads the disc header and file table and indexes every file by full path.
@@ -71,6 +72,15 @@ int fst_load(char *game_name);
 /* Every file on the disc, by index (0..fst_count()-1), sorted by path. */
 int fst_count(void);
 const DiscFile *fst_file(int index);
+
+/* Files inside some archives are only known to fit in a padded size until
+ * their header is read: reads it (once) and sets the exact size. Call before
+ * using f->size for anything but a rough figure. */
+void fst_resolve(const DiscFile *f);
+
+/* Whether a file of sd_size bytes (a backup) is f, by size, without reading
+ * the disc (allowing for an unresolved padded size). */
+bool fst_size_matches(const DiscFile *f, long long sd_size);
 
 /* Frees the index. */
 void fst_free(void);

@@ -78,6 +78,7 @@ static bool list_reserve(DiscFile **list, int count, int *cap, u32 more) {
 	DiscFile *grown = realloc(*list, ncap * sizeof(DiscFile));
 	if (!grown)
 		return false;
+	memset(grown + *cap, 0, (ncap - *cap) * sizeof(DiscFile));
 	*list = grown;
 	*cap = ncap;
 	return true;
@@ -99,6 +100,22 @@ static bool afs_name_ok(const char *n) {
 		if ((u8)*n < 0x20 || strchr("/\\:*?\"<>|", *n))
 			return false;
 	return true;
+}
+
+#define AFS_MAX_TAGS 32
+typedef struct { char name[AFS_NAME_LEN + 1]; bool adx; } AfsTag;
+
+static bool afs_tag_is_adx(AfsTag *tags, int *ntags, const char *tag, u32 at) {
+	for (int i = 0; i < *ntags; i++)
+		if (!strcmp(tags[i].name, tag))
+			return tags[i].adx;
+	u8 b[32];
+	bool adx = disc_read(b, at, sizeof(b)) >= 0 && b[0] == 0x80 && b[1] == 0x00;
+	if (*ntags < AFS_MAX_TAGS) {
+		snprintf(tags[*ntags].name, sizeof(tags[0].name), "%s", tag);
+		tags[(*ntags)++].adx = adx;
+	}
+	return adx;
 }
 
 /* CRI AFS archives ("AFS", a count, then offset/size pairs, then usually a
@@ -140,7 +157,7 @@ static bool afs_expand(const DiscFile *afs, DiscFile **list, int *count, int *ca
 	}
 
 	size_t plen = strlen(afs->path);
-	size_t each = plen + 1 + AFS_NAME_LEN + 1;
+	size_t each = plen + 1 + AFS_NAME_LEN + 10 + 1;   /* (room for "_NNNNN.adx") */
 	char *pool = malloc(sizeof(void *) + n * each);
 	if (!pool || !list_reserve(list, *count, cap, n)) {
 		free(pool);
@@ -152,18 +169,24 @@ static bool afs_expand(const DiscFile *afs, DiscFile **list, int *count, int *ca
 	path_pools = pool;
 	char *p = pool + sizeof(void *);
 
+	AfsTag tags[AFS_MAX_TAGS];
+	int ntags = 0;
 	int added = 0;
 	for (u32 i = 0; i < n; i++) {
 		u32 off = le32(tab + 8 + i * 8), size = le32(tab + 12 + i * 8);
 		if (!size || off >= afs->size || size > afs->size - off)
 			continue;
-		char name[AFS_NAME_LEN + 1];
+		char name[AFS_NAME_LEN + 10 + 1];
 		if (nt) {
 			memcpy(name, nt + i * AFS_NAME_ENTRY, AFS_NAME_LEN);
 			name[AFS_NAME_LEN] = 0;
 		}
+		/* No name: numbered, as .adx */
 		if (!nt || !afs_name_ok(name))
-			snprintf(name, sizeof(name), "%05u.adx", (unsigned)i);   /* AFS is CRI's ADX container */
+			snprintf(name, sizeof(name), "%05u.adx", (unsigned)i);
+		else if (!strchr(name, '.'))
+			snprintf(name + strlen(name), sizeof(name) - strlen(name), "_%05u%s", (unsigned)i,
+			         afs_tag_is_adx(tags, &ntags, name, afs->offset + off) ? ".adx" : "");
 		DiscFile *f = &(*list)[(*count)++];
 		f->path = p;
 		p += sprintf(p, "%s/%s", afs->path, name) + 1;
@@ -201,6 +224,150 @@ static bool afs_listed(const char *game_id, const char *path) {
 			return true;
 	}
 	return false;
+}
+
+/* ".bf" archive support */
+#define BIG_HEADER      0x44
+#define BIG_RECORD      0x54
+#define BIG_NAME        64
+#define BIG_MAX_ENTRIES 65536
+#define BIG_MAX_DEPTH   32
+
+/* The sound files worth listing: music (.wam), ambiences (.waa) and other
+ * long sounds (.wac). */
+static bool big_sound_name(const char *n) {
+	return ends_with_ci(n, ".wam") || ends_with_ci(n, ".waa") || ends_with_ci(n, ".wac");
+}
+
+/* The names are Latin-1 (mostly French). Accented letters become plain ones
+ * ("Arrivée" -> "Arrivee", as rips spell them, and SD names stay ASCII). */
+static const char latin1_ascii[64 + 1] =
+	"AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTs"
+	"aaaaaaaceeeeiiiidnooooo_ouuuuyty";
+
+/* "archive/folder/.../name" for entry i (the root folder left out); its length */
+static int big_path(char *out, size_t size, const char *archive, const u8 *rec, const u8 *dirs, u32 ndirs) {
+	const char *chain[BIG_MAX_DEPTH];
+	int depth = 0;
+	s32 d = (s32)le32(rec + 12);
+	while (d >= 0 && (u32)d < ndirs && depth < BIG_MAX_DEPTH) {
+		const u8 *dr = dirs + d * BIG_RECORD;
+		s32 parent = (s32)le32(dr + 16);
+		if (parent < 0)
+			break;   /* (the root) */
+		chain[depth++] = (const char *)dr + 20;
+		d = parent;
+	}
+	int len = snprintf(out, size, "%s", archive);
+	while (depth-- >= 0 && len < (int)size - 1) {
+		const u8 *n = depth >= 0 ? (const u8 *)chain[depth] : rec + 20;
+		out[len++] = '/';
+		for (int i = 0; i < BIG_NAME && n[i] && len < (int)size - 1; i++)
+			out[len++] = n[i] < 0x80 ? n[i] : n[i] >= 0xC0 ? latin1_ascii[n[i] - 0xC0] : '_';
+	}
+	if (len >= (int)size - 1)
+		return -1;
+	out[len] = 0;
+	return len;
+}
+
+/* Lists the sound files in a BIG archive as "archive.bf/folder/name". Appends
+ * to *list; returns false only when out of memory. */
+static bool big_expand(const DiscFile *big, DiscFile **list, int *count, int *cap) {
+	u8 h[BIG_HEADER];
+	if (big->size < BIG_HEADER || disc_read(h, big->offset, sizeof(h)) < 0 || memcmp(h, "BIG\0", 4))
+		return true;
+	u32 max = le32(h + 0x20), fat = le32(h + 0x34);
+	if (!max || max > BIG_MAX_ENTRIES || fat >= big->size ||
+	    (u64)fat + (u64)max * (8 + 2 * BIG_RECORD) > big->size) {
+		printf("fst: %s: unexpected BIG header\r\n", big->path);
+		return true;
+	}
+	if ((s32)le32(h + 0x38) != -1)
+		printf("fst: %s has more than one file table; only the first is read\r\n", big->path);
+
+	/* (folder records use the same table size; their count isn't stored) */
+	u8 *idx = malloc(max * 8), *recs = malloc(max * BIG_RECORD), *dirs = malloc(max * BIG_RECORD);
+	bool ok = idx && recs && dirs;
+	if (!ok || disc_read(idx, big->offset + fat, max * 8) < 0 ||
+	    disc_read(recs, big->offset + fat + max * 8, max * BIG_RECORD) < 0 ||
+	    disc_read(dirs, big->offset + fat + max * (8 + BIG_RECORD), max * BIG_RECORD) < 0)
+		goto out;
+	for (u32 i = 0; i < max; i++) {   /* (names that fill all 64 bytes stay terminated) */
+		recs[i * BIG_RECORD + BIG_RECORD - 1] = 0;
+		dirs[i * BIG_RECORD + BIG_RECORD - 1] = 0;
+	}
+
+	/* which entries to list, and how much room their paths need */
+	char path[1024];
+	u32 wanted = 0;
+	size_t pool_need = 0;
+	for (u32 i = 0; i < max; i++) {
+		const u8 *rec = recs + i * BIG_RECORD;
+		u32 off = le32(idx + i * 8), size = le32(rec);
+		if (off == 0xFFFFFFFF || !size || off >= big->size || size > big->size - off - 4 ||
+		    !big_sound_name((const char *)rec + 20))
+			continue;
+		int len = big_path(path, sizeof(path), big->path, rec, dirs, max);
+		if (len < 0)
+			continue;
+		wanted++;
+		pool_need += len + 1;
+	}
+	if (!wanted)
+		goto out;
+	char *pool = malloc(sizeof(void *) + pool_need);
+	if (!pool || !list_reserve(list, *count, cap, wanted)) {
+		free(pool);
+		ok = false;
+		goto out;
+	}
+	*(void **)pool = path_pools;
+	path_pools = pool;
+	char *p = pool + sizeof(void *);
+	int added = 0;
+	for (u32 i = 0; i < max && (u32)added < wanted; i++) {
+		const u8 *rec = recs + i * BIG_RECORD;
+		u32 off = le32(idx + i * 8), size = le32(rec);
+		if (off == 0xFFFFFFFF || !size || off >= big->size || size > big->size - off - 4 ||
+		    !big_sound_name((const char *)rec + 20))
+			continue;
+		int len = big_path(p, pool_need - (p - (pool + sizeof(void *))), big->path, rec, dirs, max);
+		if (len < 0)
+			continue;
+		DiscFile *f = &(*list)[(*count)++];
+		f->path = p;
+		p += len + 1;
+		f->offset = big->offset + off + 4;
+		f->size = size;
+		f->riff_pad = true;
+		added++;
+	}
+	printf("fst: %s holds %d sound files\r\n", big->path, added);
+out:
+	free(dirs);
+	free(recs);
+	free(idx);
+	return ok;
+}
+
+void fst_resolve(const DiscFile *cf) {
+	DiscFile *f = (DiscFile *)cf;   /* (the index owns it; the exact size only shrinks it) */
+	if (!f->riff_pad)
+		return;
+	u8 h[8];
+	if (disc_read(h, f->offset, sizeof(h)) < 0)
+		return;
+	u32 real = le32(h + 4) + 8;
+	if (!memcmp(h, "RIFF", 4) && real <= f->size)
+		f->size = real;
+	f->riff_pad = false;
+}
+
+bool fst_size_matches(const DiscFile *f, long long sd_size) {
+	if (!f->riff_pad)
+		return sd_size == f->size;
+	return sd_size > 8 && sd_size <= f->size && f->size - sd_size < 0x2000;   /* (padding seen: up to just over 0x800) */
 }
 
 /* Reads a file table of size bytes at offset, NUL-terminated so names can't
@@ -400,10 +567,13 @@ int fst_load(char *game_name) {
 	}
 	int all_files = file_count;
 	for (int i = 0; i < all_files; i++) {
-		if (!ends_with_ci(files[i].path, ".afs") && !afs_listed((const char *)&header, files[i].path))
-			continue;
-		DiscFile afs = files[i];
-		if (!afs_expand(&afs, &files, &file_count, &cap))
+		DiscFile arc = files[i];
+		bool ok = true;
+		if (ends_with_ci(arc.path, ".afs") || afs_listed((const char *)&header, arc.path))
+			ok = afs_expand(&arc, &files, &file_count, &cap);
+		else if (ends_with_ci(arc.path, ".bf"))
+			ok = big_expand(&arc, &files, &file_count, &cap);
+		if (!ok)
 			break;
 	}
 
